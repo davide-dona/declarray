@@ -112,11 +112,11 @@ def alternate_response(
     s: TraceStatistics, a: np.ndarray, b: np.ndarray, n: np.ndarray
 ) -> np.ndarray:
     """A `b` follows every `a` before the next `a` or the end of the trace."""
-    return ~s.alt_response_fail[:, a, b]
+    return ~s.alternate_response_fails(a, b)
 
 
 def alternate_precedence(
     s: TraceStatistics, a: np.ndarray, b: np.ndarray, n: np.ndarray
 ) -> np.ndarray:
     """An `a` precedes every `b` since the previous `b` or the start."""
-    return ~s.alt_precedence_fail[:, a, b]
+    return ~s.alternate_precedence_fails(a, b)

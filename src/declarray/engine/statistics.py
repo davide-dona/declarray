@@ -1,30 +1,27 @@
-from collections.abc import Sequence
 from functools import cached_property
 
 import numpy as np
+
+from declarray.engine.batching import Batch
 
 
 class TraceStatistics:
     """Per-trace statistics of a batch of encoded traces."""
 
-    def __init__(self, traces: Sequence[np.ndarray], n_codes: int) -> None:
+    def __init__(self, traces: Batch, n_codes: int) -> None:
         """
         Args:
-            traces: The traces of the batch, each an int64 array of codes in `[0, n_codes)`.
+            traces: The traces of the batch, coded in `[0, n_codes)`.
             n_codes: How many activity codes the traces use, the reserved code included.
         """
         self.n_traces = len(traces)
         self.n_codes = n_codes
-
-        # Traces are first concatenated to a single array of events,
-        # which is more efficient to process than a list of arrays.
-        # The leading empty array lets concatenate accept a batch without traces
-        self._codes = np.concatenate([np.zeros(0, np.int64), *traces])
-
+        # The code of every event, one trace after another
+        self._codes = traces.codes
         # The length of each trace
-        self._lengths = np.fromiter(map(len, traces), np.int64, len(traces))
+        self._lengths = traces.lengths
         # The index in the event array of the first event of each trace
-        self._starts = np.cumsum(self._lengths) - self._lengths
+        self._starts = traces.offsets[:-1]
         # The trace each event belongs to
         self._trace = np.repeat(np.arange(self.n_traces), self._lengths)
         # The position of each event inside its trace, counting from 0
@@ -71,26 +68,39 @@ class TraceStatistics:
         counts = np.bincount(keys, minlength=self.n_traces * self.n_codes * self.n_codes)
         return counts.reshape(self.n_traces, self.n_codes, self.n_codes)
 
-    @cached_property
-    def alt_response_fail(self) -> np.ndarray:
-        """[T, A, A] Whether some `a` has no `b` after it before the next `a` or the trace end."""
+    def alternate_response_fails(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """
+        [T, K] Whether some `a[k]` has no `b[k]` after it before the next `a[k]` or the trace
+        end.
+
+        Args:
+            a: [K] The code of each constraint's first activity.
+            b: [K] The code of each constraint's second activity.
+        """
         # Each `a` is checked up to the next `a` of its trace, or up to the end of the trace
         trace_ends = self._starts[self._trace] + self._lengths[self._trace]
         following = np.where(self._same_as_next, np.roll(self._order, -1), trace_ends[self._order])
-        missing = self._count_between(self._order, following) == 0
-        return self._any_per_group(missing)
+        return self._some_gap_lacks(
+            occurring=a, lacking=b, gap_starts=self._order, gap_stops=following
+        )
 
-    @cached_property
-    def alt_precedence_fail(self) -> np.ndarray:
-        """[T, A, A] Whether some `b` has no `a` before it since the previous `b` or the start."""
+    def alternate_precedence_fails(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """
+        [T, K] Whether some `b[k]` has no `a[k]` before it since the previous `b[k]` or the
+        trace start.
+
+        Args:
+            a: [K] The code of each constraint's first activity.
+            b: [K] The code of each constraint's second activity.
+        """
         # Each `b` is checked back to the previous `b` of its trace, or to the start of the trace
         before_starts = self._starts[self._trace] - 1
         preceding = np.where(
             self._same_as_previous, np.roll(self._order, 1), before_starts[self._order]
         )
-        missing = self._count_between(preceding, self._order) == 0
-        # The groups are keyed by `b`, so the axes come out as [T, b, a]
-        return self._any_per_group(missing).transpose(0, 2, 1)
+        return self._some_gap_lacks(
+            occurring=b, lacking=a, gap_starts=preceding, gap_stops=self._order
+        )
 
     @cached_property
     def _keys(self) -> np.ndarray:
@@ -126,11 +136,40 @@ class TraceStatistics:
         """[G] The index in `_order` of the last event of each (trace, activity) group."""
         return np.flatnonzero(~self._same_as_next)
 
-    @cached_property
-    def _cumulative(self) -> np.ndarray:
-        """[E + 1, A] How many times each activity occurs among the first `i` events."""
-        cumulative = np.zeros((len(self._codes) + 1, self.n_codes), np.int64)
-        cumulative[np.arange(1, len(self._codes) + 1), self._codes] = 1
+    def _some_gap_lacks(
+        self,
+        occurring: np.ndarray,
+        lacking: np.ndarray,
+        gap_starts: np.ndarray,
+        gap_stops: np.ndarray,
+    ) -> np.ndarray:
+        """
+        [T, K] Whether some gap at an occurrence of `occurring[k]` holds no `lacking[k]`.
+
+        Args:
+            occurring: [K] The activity whose occurrences each open or close a gap.
+            lacking: [K] The activity each gap must hold.
+            gap_starts: [E] For each sorted event, the event index just before its gap.
+            gap_stops: [E] For each sorted event, the event index just after its gap.
+        """
+        # Count only the activities some gap must hold, one column each
+        columns, column_of = np.unique(lacking, return_inverse=True)
+        counts = self._cumulative(columns)
+        # A gap lacks an activity when its count is the same at both ends: [E, C]
+        lacks = counts[gap_stops] == counts[gap_starts + 1]
+        return self._any_per_group(lacks)[:, occurring, column_of]
+
+    def _cumulative(self, columns: np.ndarray) -> np.ndarray:
+        """
+        [E + 1, C] How many times each activity of `columns` occurs among the first `i` events.
+
+        The counts are int32, which halves the memory they move: no chunk holds 2^31 events.
+        """
+        column = np.full(self.n_codes, -1, np.int64)
+        column[columns] = np.arange(len(columns))
+        events = np.flatnonzero(column[self._codes] >= 0)
+        cumulative = np.zeros((len(self._codes) + 1, len(columns)), np.int32)
+        cumulative[events + 1, column[self._codes[events]]] = 1
         return np.cumsum(cumulative, axis=0, out=cumulative)
 
     def _activity_at(self, events: np.ndarray) -> np.ndarray:
@@ -147,14 +186,13 @@ class TraceStatistics:
         positions[self._keys[events]] = self._position[events]
         return positions.reshape(self.n_traces, self.n_codes)
 
-    def _count_between(self, after: np.ndarray, before: np.ndarray) -> np.ndarray:
-        """[E, A] How many times each activity occurs strictly between two event indices."""
-        return self._cumulative[before] - self._cumulative[after + 1]
-
     def _any_per_group(self, flags: np.ndarray) -> np.ndarray:
-        """[T, A, A] Whether any sorted event of each (trace, activity) group raises a flag."""
-        grouped = np.zeros((self.n_traces * self.n_codes, self.n_codes), bool)
+        """
+        [T, A, C] Whether any sorted event of each (trace, activity) group raises each of the
+        [E, C] flags.
+        """
+        grouped = np.zeros((self.n_traces * self.n_codes, flags.shape[1]), bool)
         if len(flags):
             starts = self._group_starts
             grouped[self._keys[self._order[starts]]] = np.logical_or.reduceat(flags, starts)
-        return grouped.reshape(self.n_traces, self.n_codes, self.n_codes)
+        return grouped.reshape(self.n_traces, self.n_codes, flags.shape[1])

@@ -91,7 +91,9 @@ class Template(StrEnum):
             a constraint. The second trace has no activation for either constraint, so it
             satisfies both.
 
-            >>> statistics = TraceStatistics([np.array([0, 1]), np.array([2])], n_codes=3)
+            >>> from declarray.engine.batching import Batch
+            >>> traces = Batch(codes=np.array([0, 1, 2]), offsets=np.array([0, 2, 3]))
+            >>> statistics = TraceStatistics(traces, n_codes=3)
             >>> a, b, n = np.array([0, 1]), np.array([1, 0]), np.array([1, 1])
             >>> Template.RESPONSE.evaluate(statistics, a, b, n)
             array([[ True, False],
@@ -121,7 +123,9 @@ class Template(StrEnum):
             The batch and constraints of `evaluate`. The second trace satisfies both
             constraints only vacuously, so it witnesses neither.
 
-            >>> statistics = TraceStatistics([np.array([0, 1]), np.array([2])], n_codes=3)
+            >>> from declarray.engine.batching import Batch
+            >>> traces = Batch(codes=np.array([0, 1, 2]), offsets=np.array([0, 2, 3]))
+            >>> statistics = TraceStatistics(traces, n_codes=3)
             >>> a, b, n = np.array([0, 1]), np.array([1, 0]), np.array([1, 1])
             >>> Template.RESPONSE.witness(statistics, a, b, n)
             array([[ True, False],

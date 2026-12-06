@@ -3,7 +3,6 @@ from collections.abc import Iterable, Sequence
 
 import numpy as np
 
-from declarray.engine.batching import chunks
 from declarray.engine.encoding import Vocabulary
 from declarray.engine.statistics import TraceStatistics
 from declarray.model.constraints import Constraint
@@ -75,8 +74,8 @@ def mine(
     witnesses = {template: np.zeros(len(a), np.int64) for template, (a, _, _) in candidates.items()}
     # The [T, K] result of the template with the most candidates is the largest per-trace array
     largest = max(len(a) for a, _, _ in candidates.values())
-    for chunk in chunks(encoded, vocabulary.size, per_trace=largest):
-        statistics = TraceStatistics(encoded[chunk], vocabulary.size)
+    for chunk in encoded.chunks(vocabulary.size, per_trace=largest):
+        statistics = TraceStatistics(encoded.take(chunk), vocabulary.size)
         for template, (a, b, n) in candidates.items():
             witnesses[template] += weights[chunk] @ template.witness(statistics, a, b, n)
 

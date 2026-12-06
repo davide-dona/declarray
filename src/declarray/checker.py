@@ -4,11 +4,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from declarray.engine.batching import chunks
+from declarray.engine.batching import Batch
 from declarray.engine.encoding import Vocabulary
 from declarray.engine.statistics import TraceStatistics
 from declarray.model.declare_model import DeclareModel
 from declarray.model.templates import Template
+from declarray.traces import Traces
 
 # `Template.evaluate` or `Template.witness`, called on a template with the batch statistics and
 # the [K] arrays `a`, `b`, `n`, returning a [T, K] bool array
@@ -91,14 +92,15 @@ class Checker:
         """How many constraints the model has."""
         return len(self.model.constraints)
 
-    def check(self, traces: Iterable[Sequence[str]]) -> Conformance:
+    def check(self, traces: Iterable[Sequence[str]] | Traces) -> Conformance:
         """
         Count the constraints each trace satisfies.
 
         Args:
-            traces: The batch, one sequence of activity names per trace. A `str` is a sequence
-                of one-character activity names. Activities the model does not name match no
-                constraint but still count as events.
+            traces: The batch, one sequence of activity names per trace, or `Traces` already
+                encoded, which spares hashing the names when several checkers read one batch.
+                A `str` is a sequence of one-character activity names. Activities the model
+                does not name match no constraint but still count as events.
 
         Returns:
             The conformance of each trace, in batch order.
@@ -110,7 +112,7 @@ class Checker:
             satisfied[chunk] = holds.sum(axis=1)
         return Conformance(satisfied=satisfied[inverse], total=self.total)
 
-    def holds(self, traces: Iterable[Sequence[str]]) -> np.ndarray:
+    def holds(self, traces: Iterable[Sequence[str]] | Traces) -> np.ndarray:
         """
         [B, K] Whether each trace satisfies each constraint, in the order of
         `model.constraints`.
@@ -120,7 +122,7 @@ class Checker:
         """
         return self._matrix(traces, Template.evaluate)
 
-    def witnesses(self, traces: Iterable[Sequence[str]]) -> np.ndarray:
+    def witnesses(self, traces: Iterable[Sequence[str]] | Traces) -> np.ndarray:
         """
         [B, K] Whether each trace satisfies each constraint non-vacuously, in the order of
         `model.constraints`: the constraint's activation occurs and the constraint holds. The
@@ -131,7 +133,7 @@ class Checker:
         """
         return self._matrix(traces, Template.witness)
 
-    def _matrix(self, traces: Iterable[Sequence[str]], measure: _Measure) -> np.ndarray:
+    def _matrix(self, traces: Iterable[Sequence[str]] | Traces, measure: _Measure) -> np.ndarray:
         """[B, K] The template measure of each trace and constraint."""
         distinct, inverse = self._distinct(traces)
         matrix = np.zeros((len(distinct), self.total), bool)
@@ -139,8 +141,11 @@ class Checker:
             matrix[chunk] = chunk_matrix
         return matrix[inverse]
 
-    def _distinct(self, traces: Iterable[Sequence[str]]) -> tuple[list[np.ndarray], np.ndarray]:
+    def _distinct(self, traces: Iterable[Sequence[str]] | Traces) -> tuple[Batch, np.ndarray]:
         """The distinct traces of a batch, encoded, and the index of each trace among them."""
+        if isinstance(traces, Traces):
+            return self._vocabulary.recode(traces).distinct()
+        # Names are deduplicated before they are encoded, so each distinct trace is coded once
         index: dict[tuple[str, ...], int] = {}
         # A trace seen for the first time takes the next index, a repeated one its earlier index
         inverse = np.fromiter(
@@ -148,13 +153,11 @@ class Checker:
         )
         return self._vocabulary.encode(index), inverse
 
-    def _evaluate(
-        self, traces: list[np.ndarray], measure: _Measure
-    ) -> Iterator[tuple[slice, np.ndarray]]:
+    def _evaluate(self, traces: Batch, measure: _Measure) -> Iterator[tuple[slice, np.ndarray]]:
         """Yield each chunk of the traces with its [T, K] matrix of the template measure."""
         size = self._vocabulary.size
-        for chunk in chunks(traces, size, per_trace=self.total):
-            statistics = TraceStatistics(traces[chunk], size)
+        for chunk in traces.chunks(size, per_trace=self.total):
+            statistics = TraceStatistics(traces.take(chunk), size)
             matrix = np.zeros((statistics.n_traces, self.total), bool)
             # Evaluate each template once over all of its constraints, into their model columns
             for group in self._groups:

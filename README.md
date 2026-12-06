@@ -44,6 +44,13 @@ matrix = checker.holds(log)  # bool array [B, K], one column per constraint of t
 witnesses = checker.witnesses(log)  # bool array [B, K], non-vacuous satisfaction
 ```
 
+When several checkers read the same batch, encode it once as `Traces`, integer codes into an alphabet of activity names, so no checker hashes a name:
+
+```python
+traces = dcl.Traces.from_names(log)  # or Traces(codes=..., offsets=..., alphabet=...)
+checker.check(traces)  # trace i is traces.codes[traces.offsets[i]:traces.offsets[i + 1]]
+```
+
 > [!WARNING]
 > A `str` is itself a sequence of one-character strings, so `'abc'` is read as the trace of activities `a`, `b`, `c`.
 

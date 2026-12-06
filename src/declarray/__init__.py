@@ -7,6 +7,7 @@ from declarray.model.declare_model import DeclareModel
 from declarray.model.measures import Measures
 from declarray.model.settings import MiningSettings
 from declarray.model.templates import Template
+from declarray.traces import Traces
 
 __version__ = '0.1.0'
 
@@ -18,6 +19,7 @@ __all__ = [
     'Measures',
     'MiningSettings',
     'Template',
+    'Traces',
     '__version__',
     'mine',
 ]
